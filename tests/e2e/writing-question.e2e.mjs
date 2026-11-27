@@ -63,6 +63,16 @@ try {
   await hint.getByRole('button', { name: generated }).waitFor({ timeout: 5000 });
   assert.equal(await hint.getByRole('status').count(), 0);
   await page.keyboard.press('Escape');
+  const input = 'よくあるパターンのとき、';
+  for (const echo of [input, input + input]) {
+    await page.route('**/api/generate', route => route.fulfill({ json: { response: echo + 'こうしよう。' } }));
+    await page.keyboard.press('Control+a');
+    await page.keyboard.insertText(input);
+    await hint.getByRole('button', { name: 'こうしよう。', exact: true }).click();
+    assert.equal(await editor.innerText(), input + 'こうしよう。');
+    await page.keyboard.press('Control+z');
+    assert.equal(await editor.innerText(), input);
+  }
   await page.route('**/api/generate', route => route.abort('connectionrefused'));
   await page.keyboard.press('Enter');
   await page.keyboard.insertText('公開を延期した。');

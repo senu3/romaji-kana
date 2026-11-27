@@ -3,6 +3,7 @@ import { keymap, showTooltip, type Tooltip } from "@codemirror/view";
 import { buildDocumentVocabularyProfile } from "../lib/documentVocabulary";
 import { analyzeInput } from "../lib/inputAnalysis";
 
+import { continuationSuffix } from "../lib/continuationSuffix";
 import { commitEditorText } from "../lib/editorCommit";
 import { generatedText, stripThinkBlock } from "../lib/generationUtils";
 import { currentProviderBaseUrl } from "../lib/modelProvider";
@@ -64,7 +65,10 @@ async function predictContinuation(line: string, terms: string[], signal: AbortS
     prompt: JSON.stringify({ line: line.slice(-1500), vocabulary: terms }), options: { temperature: 0.55 },
   }, 12000, signal);
   const text = stripThinkBlock(generatedText(response)).trim();
-  return text.length >= 8 && text.length <= 240 && /[。！？][」』）]?$/u.test(text) ? text : "";
+  const suffix = continuationSuffix(line, text);
+  if (!suffix || suffix.length > 240) return "";
+  if (suffix !== text && /[\p{L}\p{N}]/u.test(suffix) && !/[、，,]$/u.test(suffix)) return suffix;
+  return suffix.length >= 8 && /[。！？][」』）]?$/u.test(suffix) ? suffix : "";
 }
 
 const dismiss = StateEffect.define<void>();
