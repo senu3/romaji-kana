@@ -3,21 +3,22 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { createServer } from 'vite';
 import { createKanaEngineClient } from '../../tools/kana-engine-client.mjs';
 import { artifactPath, resolveArtifactPath, projectRoot } from '../helpers/artifacts.mjs';
 import { summarizeIntentReview } from './intent-smoke-review.mjs';
 
 const { values: args } = parseArgs({ options: {
   model: { type: 'string', default: 'gemma4:latest' }, out: { type: 'string' },
+  case: { type: 'string' },
   review: { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
 } });
 if (args.help) {
   console.log(`Usage: npm run eval:intent -- --model gemma4:latest
+  --case clean-control,literal-control
   --out test-results/evaluation/NEW_DIRECTORY  --dry-run
   --review test-results/evaluation/RUN/review.json`);
 } else if (args.review) {
-  if (args.out || args['dry-run']) throw Error('--review cannot be combined with --out or --dry-run');
+  if (args.out || args['dry-run'] || args.case !== undefined) throw Error('--review cannot be combined with --out, --dry-run or --case');
   const reviewPath = resolveArtifactPath(args.review);
   const report = summarizeIntentReview(JSON.parse(await readFile(reviewPath, 'utf8')));
   await writeFile(join(dirname(reviewPath), 'summary.json'), JSON.stringify(report, null, 2));
@@ -25,7 +26,9 @@ if (args.help) {
   if (report.errors || report.intentAny < report.total) process.exitCode = 1;
 } else {
   const dataset = JSON.parse(await readFile(new URL('./intent-candidates.json', import.meta.url), 'utf8'));
-  const cases = dataset.cases;
+  const selected = args.case === undefined ? dataset.cases.map(c => c.id) : args.case.split(',');
+  const cases = dataset.cases.filter(c => selected.includes(c.id));
+  if (selected.length !== cases.length) throw Error('Unknown or duplicate case ID');
   if (!args.model.trim()) throw Error('Model must not be empty');
   const out = args.out ? resolveArtifactPath(args.out) : artifactPath('evaluation/intent-smoke-' + Date.now());
   await mkdir(out, { recursive: true });
@@ -36,6 +39,7 @@ if (args.help) {
   // Refuse to overwrite a previous run or its human review.
   const path = out + '/review.json';
   await writeFile(path, JSON.stringify(report, null, 2), { flag: 'wx' });
+  const { createServer } = await import('vite');
   const vite = await createServer({ root: projectRoot, configFile: false, cacheDir: artifactPath('cache/intent-smoke'),
     optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, watch: null, ws: false }, appType: 'custom' });
   const engine = createKanaEngineClient();

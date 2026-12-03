@@ -19,6 +19,20 @@ test('smoke uses current production candidate requests for all cases', () => {
   }
   assert.throws(() => summarizeIntentReview(report), /live run/);
 });
+
+test('smoke can select cases without generating requests for the remaining dataset', () => {
+  const out = artifactPath('evaluation/intent-subset-check-' + Date.now());
+  const args = ['tests/evaluation/intent-smoke.mjs', '--dry-run', '--out', out, '--case'];
+  const invalid = spawnSync(process.execPath, [...args, 'clean-control,unknown'], { cwd: projectRoot, windowsHide: true, encoding: 'utf8' });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Unknown or duplicate case ID/);
+  execFileSync(process.execPath, [...args, 'clean-control'], { cwd: projectRoot, windowsHide: true });
+  const report = JSON.parse(readFileSync(out + '/review.json', 'utf8'));
+  assert.deepEqual(report.caseIds, ['clean-control']);
+  assert.deepEqual(report.rows.map(row => row.id), report.caseIds);
+  assert.equal(report.rows[0].requests.length, 1);
+});
+
 test('manual semantic scoring counts alternative candidates, empty/error cases, and refuses unfinished review', () => {
   const report = { complete: true, caseIds: Array.from({ length: 8 }, (_, id) => id), reviewer: 'test', rows: Array.from({ length: 8 }, (_, id) => ({ id, candidates: [{ text: '自由な言い換え', score: 2 }] })) };
   report.rows[0].candidates = [{ score: 0 }, { score: 1 }];

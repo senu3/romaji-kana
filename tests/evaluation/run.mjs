@@ -1,6 +1,6 @@
 import { readFile, mkdir, writeFile, appendFile } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -11,7 +11,7 @@ import { summarizeCorrectionQuality } from "./correction-quality.mjs";
 import { artifactPath, resolveArtifactPath } from "../helpers/artifacts.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const { values: args } = parseArgs({ options: {
+const options = {
   help: { type: "boolean" }, "dry-run": { type: "boolean" },
   provider: { type: "string", default: "ollama" }, model: { type: "string" },
   url: { type: "string" }, repeats: { type: "string", default: "3" },
@@ -24,10 +24,12 @@ const { values: args } = parseArgs({ options: {
   "compare-repairs-early": { type: "boolean" },
   "compact-repairs": { type: "boolean" },
   "compare-short-repair-id": { type: "boolean" },
-} });
+};
 
-if (args.help) {
-  console.log(`Usage: npm run eval:run -- --model MODEL [options]
+export async function runEvaluation(argv, log = console.log) {
+  const { values: args } = parseArgs({ args: argv, options });
+  if (args.help) {
+    log(`Usage: npm run eval:run -- --model MODEL [options]
   --provider ollama|lmstudio  --url http://localhost:PORT
   --engine hybrid|local
   --compare-typo-speculation   Pair current and experimental rescue with automatic speculation enabled in both.
@@ -41,11 +43,12 @@ if (args.help) {
 Dry run validates cases and writes the schedule without contacting a model.
 Actual runs include one unscored warmup. Response validation errors are recorded;
 transport and unexpected errors stop the run.`);
-} else {
-  await main().catch(error => { console.error(error.message); process.exitCode = 1; });
+    return 0;
+  }
+  return main(args, log);
 }
 
-async function main() {
+async function main(args, log) {
   const out = args.out ? resolveArtifactPath(args.out) : artifactPath(
     `evaluation/runs/${new Date().toISOString().replaceAll(":", "-")}-${randomUUID().slice(0, 8)}`,
   );
@@ -145,8 +148,8 @@ async function main() {
       cases: configured, schedule,
     };
     await writeFile(resolve(out, "manifest.json"), JSON.stringify(metadata, null, 2));
-    console.log(`Output: ${out}`);
-    if (args["dry-run"]) { console.log(`Validated ${cases.length} cases / ${schedule.length} scheduled trials; no API calls.`); return; }
+    log(`Output: ${out}`);
+    if (args["dry-run"]) { log(`Validated ${cases.length} cases / ${schedule.length} scheduled trials; no API calls.`); return 0; }
 
     // Data checks need settings only. Load converters and build a dictionary
     // process only when an actual trial requires them.
@@ -229,7 +232,7 @@ async function main() {
       row.review = { fidelity: null, naturalness: null, modeFit: null, criticalFailure: null, additionsIncorrect: null, usable: null, notes: "" };
       await appendFile(resolve(out, "trials.jsonl"), JSON.stringify(row) + "\n");
       results.push(row);
-      console.log(`${row.phase} ${row.caseId} #${row.repeat}${row.variant ? ` ${row.variant}` : ""}: ${row.outcome} (${Math.round(row.elapsedMs)} ms, ${calls.length} HTTP attempts)${row.error ? `: ${row.error}` : ""}`);
+      log(`${row.phase} ${row.caseId} #${row.repeat}${row.variant ? ` ${row.variant}` : ""}: ${row.outcome} (${Math.round(row.elapsedMs)} ms, ${calls.length} HTTP attempts)${row.error ? `: ${row.error}` : ""}`);
       if (stopped) break; // A timed-out generation may still occupy the server.
     }
     const measured = results.filter(r => r.phase === "measured");
@@ -247,8 +250,17 @@ async function main() {
         topEvaluated: measured.filter(r => r.exactReferenceMatch.top !== null).length,
         pool: measured.filter(r => r.exactReferenceMatch.pool === true).length, poolEvaluated: measured.filter(r => r.exactReferenceMatch.pool !== null).length },
       qualityStatus: "unreviewed; candidate or exact example match does not mean correct", categories: groups }, null, 2));
-    if (stopped) process.exitCode = 1;
+    return stopped ? 1 : 0;
   } finally { globalThis.fetch = nativeFetch; engineClient?.close(); await vite.close(); }
 }
 
 function hash(value) { return createHash("sha256").update(value).digest("hex"); }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    process.exitCode = await runEvaluation(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

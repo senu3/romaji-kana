@@ -181,8 +181,10 @@ try {
       } else {
         await page.keyboard.press('Control+Enter');
         await page.waitForFunction(() => document.querySelector('.cm-content').textContent.endsWith('公開のときだ'));
-        if (entry === 'recent') await page.keyboard.press('Control+/');
-        else {
+        if (entry === 'recent') {
+          await page.getByRole('status').filter({ hasText: '変換しました。' }).waitFor();
+          await page.keyboard.press('Control+/');
+        } else {
           await page.getByRole('button', { name: /履歴を開く/ }).click();
           await page.locator('.history-item').getByRole('button', { name: 'ほかの候補' }).click();
         }

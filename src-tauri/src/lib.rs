@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod companion;
+#[cfg(windows)]
+mod window_tray;
 
 #[tauri::command]
 async fn kana_engine_request(request: kana_engine::Request) -> Result<Value, String> {
@@ -259,7 +261,15 @@ fn path_to_string(path: PathBuf) -> Result<String, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            window_tray::request_show_main_window(app);
+        }))
+        .setup(window_tray::setup);
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .manage(companion::CompanionManager::default())
         .invoke_handler(tauri::generate_handler![

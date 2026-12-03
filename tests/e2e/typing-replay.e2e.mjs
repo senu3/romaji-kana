@@ -65,22 +65,28 @@ try {
       assert.equal(await completion.count(), 0);
     });
   } else {
-    for (const [name, suffix, reading] of [['completion-three-keys', 'kai', 'こうかい'], ['completion-idle', 'ka', 'こうか']]) {
+    for (const [name, reading, initialCompletion] of [
+      ['completion-three-keys', 'こうかい', { text: '交換', reading: 'こうかん' }],
+      ['completion-idle', 'こうか', { text: '後期', reading: 'こうき' }],
+    ]) {
       await scenario(name, { autoConvert: false }, async ({ page, completion, wait, replay, requests, documentText }) => {
         await replay('kou', 75);
         const initial = page.waitForResponse(response => response.url().endsWith('/api/kana-engine'));
         await wait(120);
         await initial;
         await wait(40);
-        assert.equal(await completion.locator('.candidate-completion-text').textContent(), ' → 航海士');
+        const suggestionText = completion.locator('.candidate-completion-text');
+        assert.equal(await suggestionText.textContent(), ` → ${initialCompletion.text}`);
         await replay('k');
         await wait(75);
-        assert.equal(await completion.count(), 0, 'Hide while the reading is incomplete');
+        assert.equal(await suggestionText.textContent(), ` → ${initialCompletion.text}`,
+          'Compatible unfinished keys retain the existing suggestion');
+        assert.deepEqual(requests.map(request => request.reading), ['こう']);
         await replay('a');
         await wait(75);
         assert.deepEqual(requests.map(request => request.reading), ['こう']);
         const updated = page.waitForResponse(response => response.url().endsWith('/api/kana-engine'));
-        if (suffix.length === 3) {
+        if (reading === 'こうかい') {
           await replay('i');
           await wait(1);
         } else {
@@ -95,7 +101,7 @@ try {
         await page.keyboard.press('Tab');
         assert.equal(await documentText(), '航海士');
         assert.equal(await completion.count(), 0);
-      });
+      }, { initialCompletion });
     }
   }
 
@@ -145,7 +151,7 @@ function engineRequest(page, reading) {
     request.postDataJSON().operation === 'search' && request.postDataJSON().reading === reading);
 }
 
-async function scenario(name, settings, run, { holdOriginal = false } = {}) {
+async function scenario(name, settings, run, { holdOriginal = false, initialCompletion } = {}) {
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
@@ -178,9 +184,11 @@ async function scenario(name, settings, run, { holdOriginal = false } = {}) {
     await page.route('**/api/kana-engine', async route => {
       const { operation, reading } = route.request().postDataJSON();
       if (operation === 'suggest') {
-        const entries = reading === 'こう' ? ['航海士'] : ['航海士', '航海日誌'];
-        return route.fulfill({ json: { candidates: entries.map((text, index) => ({
-          text, reading: index ? 'こうかいにっし' : 'こうかいし', cost: index * 100, source: 'mozc',
+        const entries = reading === 'こう' && initialCompletion ? [initialCompletion] : [
+          { text: '航海士', reading: 'こうかいし' }, { text: '航海日誌', reading: 'こうかいにっし' },
+        ];
+        return route.fulfill({ json: { candidates: entries.map((entry, index) => ({
+          ...entry, cost: index * 100, source: 'mozc',
         })) } });
       }
       const text = { 'ほんをよむ': '本を読む', 'ほんをよんだ': '本を読んだ' }[reading] ?? reading;

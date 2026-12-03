@@ -4,13 +4,26 @@ import { createServer } from "node:http";
 import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { resolveArtifactPath, temporaryArtifactDirectory } from "../helpers/artifacts.mjs";
 import { join } from "node:path";
-import { run } from "../helpers/evaluation-runner.mjs";
+import { run as runCli } from "../helpers/evaluation-runner.mjs";
+import { runEvaluation } from "./run.mjs";
+
+// Exercise the same validation and schedule path without spawning Node for every fixture.
+async function dryRun(args) {
+  const lines = [];
+  try {
+    const code = await runEvaluation(["--dry-run", ...args], line => lines.push(line));
+    return { code, output: lines.join("\n") };
+  } catch (error) {
+    return { code: 1, output: [...lines, error.message].join("\n") };
+  }
+}
 
 test("dry run validates data, deterministic order, and refuses overwrite", async () => {
   const dir = await temporaryArtifactDirectory("kana-eval-");
   try {
     for (const name of ["a", "b"]) {
-      const result = await run(["--dry-run", "--out", join(dir, name)]);
+      const args = ["--out", join(dir, name)];
+      const result = name === "a" ? await runCli(["--dry-run", ...args]) : await dryRun(args);
       assert.equal(result.code, 0, result.output);
     }
     const a = JSON.parse(await readFile(join(dir, "a/manifest.json"), "utf8"));
@@ -20,18 +33,18 @@ test("dry run validates data, deterministic order, and refuses overwrite", async
     assert.deepEqual(a.schedule, b.schedule);
     assert.equal(a.cases.find(c => c.id === "vocabulary-01").settings.useDocumentVocabulary, true);
     assert.equal(a.cases.find(c => c.id === "basic-01").settings.personalDictionary.length, 0);
-    assert.equal((await run(["--dry-run", "--out", join(dir, "a")])).code, 1);
-    assert.equal((await run(["--dry-run", "--case", "missing"])).code, 1);
+    assert.equal((await dryRun(["--out", join(dir, "a")])).code, 1);
+    assert.equal((await dryRun(["--case", "missing"])).code, 1);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("keeps default and custom evaluation output inside test-results", async () => {
   for (const out of ["tests/evaluation/generated", "docs/evaluation/generated", "test-results/../escaped"]) {
-    const result = await run(["--dry-run", "--out", out]);
+    const result = await dryRun(["--out", out]);
     assert.equal(result.code, 1);
     assert.match(result.output, /inside test-results/);
   }
-  const result = await run(["--dry-run", "--case", "basic-02"]);
+  const result = await dryRun(["--case", "basic-02"]);
   assert.equal(result.code, 0, result.output);
   const out = result.output.match(/^Output: (.+)$/m)?.[1].trim();
   assert.ok(out, result.output);
@@ -46,7 +59,7 @@ test("pairs the two typo speculation variants for every case and repeat", async 
   const dir = await temporaryArtifactDirectory("kana-typo-speculation-");
   try {
     const out = join(dir, "run");
-    const result = await run(["--dry-run", "--compare-typo-speculation", "--dataset",
+    const result = await dryRun(["--compare-typo-speculation", "--dataset",
       "tests/evaluation/typo-speculation.json", "--repeats", "2", "--out", out]);
     assert.equal(result.code, 0, result.output);
     const { cases, schedule } = JSON.parse(await readFile(join(out, "manifest.json"), "utf8"));
@@ -63,7 +76,7 @@ test("pairs the two typo speculation variants for every case and repeat", async 
 test("validates rescue cases with unspecified acceptable text and route expectations", async () => {
   const dir = await temporaryArtifactDirectory("kana-rescue-");
   try {
-    const result = await run(["--dry-run", "--dataset", "tests/evaluation/rescue-holdout.json", "--out", join(dir, "run")]);
+    const result = await dryRun(["--dataset", "tests/evaluation/rescue-holdout.json", "--out", join(dir, "run")]);
     assert.equal(result.code, 0, result.output);
     const manifest = JSON.parse(await readFile(join(dir, "run/manifest.json"), "utf8"));
     assert.equal(manifest.cases.length, 12);
@@ -75,7 +88,7 @@ test("validates rescue cases with unspecified acceptable text and route expectat
 
 test("retired CLI switches are rejected instead of silently changing production evaluation", async () => {
   for (const args of [["--engine", "llm"], ["--missing-letter", "off"], ["--prompt", "old.txt"], ["--note", "old"]]) {
-    const result = await run(["--dry-run", ...args]);
+    const result = await dryRun(args);
     assert.equal(result.code, 1, result.output);
   }
 });
@@ -103,7 +116,7 @@ test("production reinterpretation continues after validation errors, stops on 50
     source.cases[0].notes = "EVALUATOR_NOTES_DO_NOT_SEND";
     await writeFile(dataset, JSON.stringify(source));
     const base = ["--dataset", dataset, "--repeats", "2", "--model", "mock", "--url", `http://127.0.0.1:${server.address().port}`];
-    const result = await run([...base, "--out", join(dir, "run")]);
+    const result = await runCli([...base, "--out", join(dir, "run")]);
     assert.equal(result.code, 0, result.output);
     const rows = (await readFile(join(dir, "run/trials.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
     assert.equal(rows.length, 3);
@@ -119,7 +132,7 @@ test("production reinterpretation continues after validation errors, stops on 50
     source.cases[0].options.speculationInformation = "reduced-with-rejections";
     await writeFile(dataset, JSON.stringify(source));
     requests.length = 0;
-    const full = await run([...base, "--dry-run", "--out", join(dir, "full")]);
+    const full = await dryRun([...base, "--out", join(dir, "full")]);
     assert.equal(full.code, 1, full.output);
     assert.equal(requests.length, 0);
     assert.match(full.output, /Retired evaluation options/);
@@ -127,16 +140,16 @@ test("production reinterpretation continues after validation errors, stops on 50
     await writeFile(dataset, JSON.stringify(source));
     fail = true;
     requests.length = 0;
-    const failed = await run([...base, "--out", join(dir, "failed")]);
+    const failed = await runCli([...base, "--out", join(dir, "failed")]);
     assert.equal(failed.code, 1, failed.output);
     assert.equal(requests.length, 1);
     const stopped = JSON.parse(await readFile(join(dir, "failed/summary.json"), "utf8"));
     assert.equal(stopped.stoppedOnError, true);
     assert.equal(stopped.completedTrials, 0);
-    assert.equal((await run([...base, "--engine", "local", "--dry-run", "--out", join(dir, "invalid")])).code, 1);
+    assert.equal((await dryRun([...base, "--engine", "local", "--out", join(dir, "invalid")])).code, 1);
     source.cases[0].options = { purpose: "correction" };
     await writeFile(dataset, JSON.stringify(source));
-    assert.equal((await run([...base, "--engine", "local", "--dry-run", "--out", join(dir, "invalid-purpose")])).code, 1);
+    assert.equal((await dryRun([...base, "--engine", "local", "--out", join(dir, "invalid-purpose")])).code, 1);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -152,7 +165,7 @@ test("all retained datasets use supported production settings and candidate rout
     for (const file of files) {
       const dataset = JSON.parse(await readFile(new URL(file, import.meta.url), "utf8"));
       if (!dataset.defaults) continue; // Candidate recall and manual intent review have their own runners.
-      const result = await run(["--dry-run", "--dataset", "tests/evaluation/" + file, "--out", join(dir, file)]);
+      const result = await dryRun(["--dataset", "tests/evaluation/" + file, "--out", join(dir, file)]);
       assert.equal(result.code, 0, file + ": " + result.output);
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
