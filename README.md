@@ -10,7 +10,7 @@ Romaji Kana は、ローマ字で書いた文章を日本語に変換しなが�
 
 ## ダウンロード先
 
-https://github.com/senu3/romaji-kana/releases/tag/V0.0.2
+[https://github.com/senu3/romaji-kana/releases/tag/V0.0.3](https://github.com/senu3/romaji-kana/releases/tag/V0.0.3)
 ZIPファイルを解凍し、`romaji-kana.exe` を起動してください
 
 ## はじめる
